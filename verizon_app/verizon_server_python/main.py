@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 # Import data
-from .data import plans, stores, phones
+from data import plans, stores, phones
 
 
 @dataclass(frozen=True)
@@ -36,14 +36,18 @@ ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
 
 @lru_cache(maxsize=None)
-def _load_widget_html(component_name: str) -> str:
+def _resolve_widget_source(component_name: str) -> tuple[str, str]:
+    """Return the HTML markup and template URI for the latest widget build."""
+
+    hashed_candidates = sorted(ASSETS_DIR.glob(f"{component_name}-*.html"))
+    if hashed_candidates:
+        latest = hashed_candidates[-1]
+        html = latest.read_text(encoding="utf8")
+        return html, f"ui://widget/{latest.name}"
+
     html_path = ASSETS_DIR / f"{component_name}.html"
     if html_path.exists():
-        return html_path.read_text(encoding="utf8")
-
-    fallback_candidates = sorted(ASSETS_DIR.glob(f"{component_name}-*.html"))
-    if fallback_candidates:
-        return fallback_candidates[-1].read_text(encoding="utf8")
+        return html_path.read_text(encoding="utf8"), f"ui://widget/{html_path.name}"
 
     raise FileNotFoundError(
         f'Widget HTML for "{component_name}" not found in {ASSETS_DIR}. '
@@ -55,37 +59,37 @@ widgets: List[VerizonWidget] = [
     VerizonWidget(
         identifier="verizon-plans",
         title="Show Mobile Plans",
-        template_uri="ui://widget/verizon-plans.html",
+        template_uri=_resolve_widget_source("verizon-plans")[1],
         invoking="Loading mobile plans",
         invoked="Mobile plans loaded",
-        html=_load_widget_html("verizon-plans"),
+        html=_resolve_widget_source("verizon-plans")[0],
         response_text="Here are the available Verizon mobile plans.",
     ),
     VerizonWidget(
         identifier="verizon-stores",
         title="Find Store Locations",
-        template_uri="ui://widget/verizon-stores.html",
+        template_uri=_resolve_widget_source("verizon-stores")[1],
         invoking="Finding nearby stores",
         invoked="Store locations found",
-        html=_load_widget_html("verizon-stores"),
+        html=_resolve_widget_source("verizon-stores")[0],
         response_text="Found Verizon store locations near you.",
     ),
     VerizonWidget(
         identifier="verizon-phones",
         title="Browse Phones",
-        template_uri="ui://widget/verizon-phones.html",
+        template_uri=_resolve_widget_source("verizon-phones")[1],
         invoking="Loading phone catalog",
         invoked="Phone catalog loaded",
-        html=_load_widget_html("verizon-phones"),
+        html=_resolve_widget_source("verizon-phones")[0],
         response_text="Here are the latest Verizon phones.",
     ),
     VerizonWidget(
         identifier="verizon-coverage",
         title="Check Coverage",
-        template_uri="ui://widget/verizon-coverage.html",
+        template_uri=_resolve_widget_source("verizon-coverage")[1],
         invoking="Checking network coverage",
         invoked="Coverage information loaded",
-        html=_load_widget_html("verizon-coverage"),
+        html=_resolve_widget_source("verizon-coverage")[0],
         response_text="Network coverage information for your location.",
     ),
 ]
@@ -278,14 +282,18 @@ def _embedded_widget_resource(widget: VerizonWidget, structured_content: dict) -
     import json
     
     # Create a script tag with the data
-    data_script = f"""
-    <script>
-        window.__{widget.identifier.upper().replace('-', '_')}_DATA__ = {json.dumps(structured_content)};
-    </script>
-    """
-    
-    # Insert the data script before the closing body tag
-    html = html.replace("</body>", f"{data_script}</body>")
+    json_payload = json.dumps(structured_content).replace("</", "<\\/")
+    data_script = (
+        "<script>"
+        f"window.__{widget.identifier.upper().replace('-', '_')}_DATA__ = {json_payload};"
+        "</script>"
+    )
+
+    insert_marker = "<script type=\"module\""
+    if insert_marker in html:
+        html = html.replace(insert_marker, f"{data_script}\n  {insert_marker}", 1)
+    else:
+        html = html.replace("<body>", f"<body>\n  {data_script}", 1)
     
     return types.EmbeddedResource(
         type="resource",
@@ -376,115 +384,7 @@ async def _handle_read_resource(req: types.ReadResourceRequest) -> types.ServerR
     return types.ServerResult(types.ReadResourceResult(contents=contents))
 
 
-# async def _call_tool_request(req: types.CallToolRequest) -> types.ServerResult:
-#     widget = WIDGETS_BY_ID.get(req.params.name)
-#     if widget is None:
-#         return types.ServerResult(
-#             types.CallToolResult(
-#                 content=[
-#                     types.TextContent(
-#                         type="text",
-#                         text=f"Unknown tool: {req.params.name}",
-#                     )
-#                 ],
-#                 isError=True,
-#             )
-#         )
 
-#     arguments = req.params.arguments or {}
-    
-#     # Parse and validate input based on tool type
-#     try:
-#         if widget.identifier == "verizon-plans":
-#             payload = PlansInput.model_validate(arguments)
-#             structured_content = {"location": payload.location, "plans": plans.MOBILE_PLANS}
-            
-#         elif widget.identifier == "verizon-stores":
-#             payload = StoresInput.model_validate(arguments)
-#             location_query = payload.zip_code or payload.city or "your area"
-#             filtered_stores = stores.STORE_LOCATIONS[:payload.limit]
-#             structured_content = {
-#                 "location": location_query,
-#                 "stores": filtered_stores,
-#             }
-            
-#         elif widget.identifier == "verizon-phones":
-#             payload = PhonesInput.model_validate(arguments)
-#             filtered_phones = phones.PHONE_CATALOG.copy()
-            
-#             if payload.manufacturer:
-#                 filtered_phones = [
-#                     p for p in filtered_phones
-#                     if p["manufacturer"].lower() == payload.manufacturer.lower()
-#                 ]
-            
-#             if payload.max_price:
-#                 filtered_phones = [p for p in filtered_phones if p["price"] <= payload.max_price]
-            
-#             structured_content = {
-#                 "category": payload.category,
-#                 "phones": filtered_phones,
-#             }
-            
-#         elif widget.identifier == "verizon-coverage":
-#             payload = CoverageInput.model_validate(arguments)
-#             structured_content = {
-#                 "location": payload.location,
-#                 "zipCode": payload.zip_code,
-#                 "data": {
-#                     "location": payload.location,
-#                     "network": "5G Ultra Wideband",
-#                     "signalStrength": 4,
-#                     "speed5G": True,
-#                     "downloadSpeed": "2.5 Gbps",
-#                     "uploadSpeed": "250 Mbps",
-#                     "coverage": [
-#                         {"type": "5G Ultra Wideband", "quality": "excellent"},
-#                         {"type": "5G Nationwide", "quality": "excellent"},
-#                         {"type": "4G LTE", "quality": "excellent"},
-#                         {"type": "Indoor Coverage", "quality": "good"},
-#                     ],
-#                 },
-#             }
-#         else:
-#             structured_content = {}
-            
-#     except ValidationError as exc:
-#         return types.ServerResult(
-#             types.CallToolResult(
-#                 content=[
-#                     types.TextContent(
-#                         type="text",
-#                         text=f"Input validation error: {exc.errors()}",
-#                     )
-#                 ],
-#                 isError=True,
-#             )
-#         )
-
-#     # widget_resource = _embedded_widget_resource(widget)
-#     widget_resource = _embedded_widget_resource(widget, structured_content)
-#     meta: Dict[str, Any] = {
-#         "openai.com/widget": widget_resource.model_dump(mode="json"),
-#         "openai/outputTemplate": widget.template_uri,
-#         "openai/toolInvocation/invoking": widget.invoking,
-#         "openai/toolInvocation/invoked": widget.invoked,
-#         "openai/widgetAccessible": True,
-#         "openai/resultCanProduceWidget": True,
-#     }
-
-#     return types.ServerResult(
-#         types.CallToolResult(
-#             content=[
-#                 types.TextContent(
-#                     type="text",
-#                     text=widget.response_text,
-#                 )
-#             ],
-#             structuredContent=structured_content,
-#             _meta=meta,
-#         )
-#     )
 async def _call_tool_request(req: types.CallToolRequest) -> types.ServerResult:
     widget = WIDGETS_BY_ID.get(req.params.name)
     if widget is None:
