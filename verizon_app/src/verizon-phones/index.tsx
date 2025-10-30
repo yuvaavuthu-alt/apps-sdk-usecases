@@ -3,6 +3,19 @@ import { createRoot } from 'react-dom/client';
 import { Smartphone, Camera, Battery, Cpu } from 'lucide-react';
 import './index.css';
 
+interface OpenAiGlobals {
+  toolOutput?: unknown;
+}
+
+type OpenAiWindow = typeof window & {
+  openai?: OpenAiGlobals;
+  addEventListener: (
+    type: string,
+    listener: (event: CustomEvent<{ globals: OpenAiGlobals }>) => void,
+    options?: boolean | AddEventListenerOptions,
+  ) => void;
+};
+
 interface Phone {
   id: string;
   name: string;
@@ -100,11 +113,56 @@ const VerizonPhones: React.FC<VerizonPhonesProps> = ({ phones, category }) => {
   );
 };
 
-const container = document.getElementById('root');
-if (container) {
-  const root = createRoot(container);
-  const data = (window as any).__VERIZON_PHONES_DATA__;
-  root.render(<VerizonPhones {...data} />);
+const container = document.getElementById('verizon-phones-root') ?? document.getElementById('root');
+const root = container ? createRoot(container) : null;
+
+function coerceProps(raw: unknown): VerizonPhonesProps | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+
+  const candidate = raw as Record<string, unknown>;
+  const phones = candidate.phones as Phone[] | undefined;
+  if (!Array.isArray(phones) || phones.length === 0) {
+    return null;
+  }
+
+  return {
+    phones,
+    category: candidate.category as string | undefined,
+  };
+}
+
+function renderApp(raw: unknown) {
+  if (!root) {
+    return;
+  }
+
+  const props = coerceProps(raw);
+  if (props) {
+    root.render(<VerizonPhones {...props} />);
+  } else {
+    root.render(<div className="verizon-phones-container">Loading Verizon phones…</div>);
+  }
+}
+
+if (root) {
+  const win = window as OpenAiWindow;
+  const injectedPayload = (win as any).__VERIZON_PHONES_DATA__;
+  const initialPayload = win.openai?.toolOutput ?? injectedPayload;
+  renderApp(initialPayload);
+
+  win.addEventListener(
+    'openai:set_globals',
+    (event) => {
+      const customEvent = event as CustomEvent<{ globals: OpenAiGlobals }>;
+      const nextPayload = customEvent.detail?.globals?.toolOutput;
+      if (nextPayload) {
+        renderApp(nextPayload);
+      }
+    },
+    { passive: true },
+  );
 }
 
 export default VerizonPhones;

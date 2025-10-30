@@ -164,32 +164,41 @@ for (const name of builtNames) {
 }
 
 // HTML wrappers referencing the hashed files and a stable live alias
-const defaultBaseUrl = "http://localhost:4444";
-const baseRaw = (process.env.BASE_URL || "").trim();
-const baseUrl = (baseRaw.length > 0 ? baseRaw : defaultBaseUrl).replace(/\/+$/, "") || defaultBaseUrl;
-console.log(`Using BASE_URL ${baseUrl} for generated HTML`);
-
 for (const name of builtNames) {
   const hashedJs = `${name}-${h}.js`;
   const hashedCss = `${name}-${h}.css`;
   const hashedHtmlPath = path.join(outDir, `${name}-${h}.html`);
   const liveHtmlPath = path.join(outDir, `${name}.html`);
-  const cssTag = fs.existsSync(path.join(outDir, hashedCss))
-    ? `<link rel="stylesheet" href="${baseUrl}/${hashedCss}">`
-    : "";
+
+  const jsFile = path.join(outDir, hashedJs);
+  if (!fs.existsSync(jsFile)) {
+    console.warn(`Missing bundle for ${name}, expected ${jsFile}`);
+    continue;
+  }
+
+  const rawJs = fs.readFileSync(jsFile, { encoding: "utf8" });
+  const safeJs = rawJs.replace(/<\/script>/g, "<\\/script>");
+
+  let safeCss = "";
+  const cssFile = path.join(outDir, hashedCss);
+  if (fs.existsSync(cssFile)) {
+    const rawCss = fs.readFileSync(cssFile, { encoding: "utf8" });
+    safeCss = rawCss.replace(/<\/style>/g, "<\\/style>");
+  }
 
   const html = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  ${cssTag}
+  ${safeCss ? `<style>${safeCss}</style>` : ""}
 </head>
 <body>
   <div id="${name}-root"></div>
-  <script type="module" src="${baseUrl}/${hashedJs}"></script>
+  <script type="module">${safeJs}</script>
 </body>
 </html>
 `;
+
   fs.writeFileSync(hashedHtmlPath, html, { encoding: "utf8" });
   fs.writeFileSync(liveHtmlPath, html, { encoding: "utf8" });
   console.log(liveHtmlPath);
